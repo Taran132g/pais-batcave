@@ -195,8 +195,11 @@ def test_inbox_line():
 def test_ai_news_parse():
     import ai_news
     raw = 'Sure!\n```json\n{"headline": "Agents everywhere", "stories": [{"title": "A", "url": "https://x.com/a", "summary": "s"},' \
-          ' {"title": "B", "url": "http://insecure"}, {"url": "https://no-title"}], "learn": {"title": "RAG", "why": "w", "url": "https://r"}}\n```'
+          ' {"title": "B", "url": "http://insecure"}, {"url": "https://no-title"}], "learn": {"title": "RAG", "why": "w", "url": "https://r",' \
+          ' "videos": [{"url": "https://www.youtube.com/watch?v=T-D1OfcDW1M"}, {"url": "https://youtu.be/abc"},' \
+          ' {"url": "https://evil.com/watch?v=T-D1OfcDW1M"}, {"url": "https://youtu.be/T-D1OfcDW1M?t=3"}]}}\n```'
     issue = ai_news.parse_issue(raw)
+    assert [v["url"] for v in issue["learn"]["videos"]] == ["https://www.youtube.com/watch?v=T-D1OfcDW1M", "https://youtu.be/T-D1OfcDW1M?t=3"]
     assert issue["headline"] == "Agents everywhere" and [s["title"] for s in issue["stories"]] == ["A"]
     assert issue["learn"]["title"] == "RAG"
     assert ai_news.parse_issue("no json here") is None
