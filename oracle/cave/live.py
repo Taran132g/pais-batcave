@@ -49,8 +49,14 @@ def mark(trading: dict) -> dict:
                     target_balance=round(target_balance, 2),
                     remaining_usd=round(max(0.0, target_balance - est["equity_usd"] - out), 2))
     for p in live["positions"]:
-        margin = p.get("margin")
-        if p.get("marked_live") and margin:
-            p["upnl_pct"] = round(p["upnl"] / margin * 100, 2)
+        if not p.get("marked_live"):
+            continue
+        if p.get("account") == "cfd":
+            # CFD margin is ~1/500 of the position, so uPnL ÷ margin reads absurd (+1,000%+).
+            notional = p["entry"] * p["qty"] * yubit_mark.contract_size(p)
+            if notional:
+                p["upnl_pct"] = round(p["upnl"] / notional * 100, 2)
+        elif p.get("margin"):
+            p["upnl_pct"] = round(p["upnl"] / p["margin"] * 100, 2)
     _cache.update(at=time.time(), key=key, value=live)
     return live

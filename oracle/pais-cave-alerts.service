@@ -1,0 +1,9 @@
+[Unit]
+Description=PAIS position alerts (Telegram when a stop / suggested stop is crossed)
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/pais-cave
+ExecStart=/home/ubuntu/pais-cave/.venv/bin/python -m cave.position_alerts

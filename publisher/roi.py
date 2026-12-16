@@ -1,7 +1,10 @@
 """Monthly ROI goal: progress of Yubit equity against the monthly target."""
 import calendar
 import re
-from datetime import date
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+
+ET = ZoneInfo("America/New_York")
 
 # Fallback for snapshots written before the daily task recorded month-start fields:
 # the morning brief states it as "Month-start total balance ... was $883.73".
@@ -28,22 +31,30 @@ def net_out(transfers: list[dict], month: str, account: str = "yubit") -> float:
     return total
 
 
-PORTFOLIO_ACCOUNTS = ("yubit", "coinbase")
-
-
-def external_out(transfers: list[dict], month: str) -> float:
-    """Money that left the whole portfolio in `month` (withdrawals), minus money that came in from outside."""
-    total = 0.0
+def capital_flows(transfers: list[dict] | None, account: str = "yubit") -> list[dict]:
+    """Money Taran added to the account, oldest first. The trading floor shows dollar figures minus
+    these so a deposit doesn't look like trading profit. Withdrawals are NOT added back (his call,
+    2026-11-04): money taken out simply leaves the dollar figures."""
+    flows = []
     for t in transfers or []:
-        if (t.get("date") or "")[:7] != month:
-            continue
-        inside_from, inside_to = t.get("from") in PORTFOLIO_ACCOUNTS, t.get("to") in PORTFOLIO_ACCOUNTS
-        total += t["amount"] if inside_from and not inside_to else 0.0
-        total -= t["amount"] if inside_to and not inside_from else 0.0
-    return total
+        if t.get("to") == account:
+            flows.append({"at": t.get("at") or f"{t['date']}T00:00:00Z", "amount": round(t["amount"], 2)})
+    return sorted(flows, key=lambda f: f["at"])
 
 
-def monthly_history(snapshots: list[dict], transfers: list[dict] | None = None) -> list[dict]:
+def month_ends(points: list, before_month: str) -> dict[str, float]:
+    """Equity at the last instant of each month before `before_month` (00:00 ET on the next 1st), from
+    the rebuilt equity curve [(epoch_s, equity)]. The last daily read of a month can be days early."""
+    ends: dict[str, float] = {}
+    for epoch, value in sorted(points):
+        month = datetime.fromtimestamp(epoch, ET).strftime("%Y-%m")
+        if month < before_month:
+            ends[month] = value
+    return ends
+
+
+def monthly_history(snapshots: list[dict], transfers: list[dict] | None = None,
+                    ends: dict[str, float] | None = None) -> list[dict]:
     """Start and last equity of each month (approximate: deposits are not netted out).
 
     Start = the month-start balance the daily assistant states (its latest reconstruction wins);
@@ -61,6 +72,8 @@ def monthly_history(snapshots: list[dict], transfers: list[dict] | None = None) 
         entry["end"] = eq
     for entry in months.values():
         entry["start_source"] = "stated" if entry.pop("stated") else "first reading"
+        if entry["month"] in (ends or {}):
+            entry.update(end=round(ends[entry["month"]], 2), end_source="month end (rebuilt)")
         out = net_out(transfers, entry["month"])
         entry["transfers_out"] = out
         entry["return_pct"] = round(((entry["end"] + out) / entry["start"] - 1) * 100, 2) if entry["start"] else None
@@ -78,8 +91,9 @@ def daily_points(snapshots: list[dict]) -> list[dict]:
 
 
 def build(snapshots: list[dict], latest_report: str, target_pct: float, today: date | None = None,
-          transfers: list[dict] | None = None) -> dict:
-    """Returns count money moved to other accounts (e.g. Coinbase) as still earned by Yubit."""
+          transfers: list[dict] | None = None, equity_points: list | None = None) -> dict:
+    """Returns count money moved out of Yubit as still earned and money moved in as not earned.
+    Past months end at the rebuilt month-end equity (`equity_points`) when available."""
     today = today or date.today()
     latest = snapshots[-1] if snapshots else None
     if not latest:
@@ -102,11 +116,10 @@ def build(snapshots: list[dict], latest_report: str, target_pct: float, today: d
         "unrealized_pnl": latest.get("unrealized_pnl"), "month_start": start, "month_start_source": start_source,
         "days_left": days_left, "days_in_month": days_in_month,
         "equity_series": daily_points(snapshots),
-        "history": monthly_history(snapshots, transfers),
+        "history": monthly_history(snapshots, transfers, month_ends(equity_points or [], today.strftime("%Y-%m"))),
         "transfers": [t for t in transfers or [] if t.get("date", "")[:7] == today.strftime("%Y-%m")],
         "transfers_out": net_out(transfers, today.strftime("%Y-%m")),
-        "coinbase_transfers_out": net_out(transfers, today.strftime("%Y-%m"), "coinbase"),
-        "external_out": external_out(transfers, today.strftime("%Y-%m")),
+        "capital_flows": capital_flows(transfers),
         "positions": latest.get("positions") or [],
     }
     current = next((m for m in out["history"] if m["month"] == out["month"]), None)

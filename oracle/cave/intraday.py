@@ -1,8 +1,9 @@
-"""Whole-portfolio equity sampled every 20 s on Oracle, served as candles for the Trading chart.
+"""Yubit account equity sampled every 20 s on Oracle, served as candles for the Trading chart.
 
 Samples (epoch seconds, equity) are kept for 7 days in memory and persisted every ~5 min, so
 1m–4H candles come straight from samples. 1D candles also backfill older days from the daily
-Yubit runs (+ Coinbase that day) so the chart reaches back before sampling began.
+Yubit runs so the chart reaches back before sampling began. Yubit only: Coinbase was dropped
+from the trading floor on 2026-11-04.
 
 data/equity_backfill.json (rebuilt on the Mac from Yubit fills + ledgers at hourly prices) replaces
 everything up to its "end": samples before then were marked against stale snapshots.
@@ -13,7 +14,7 @@ import time
 from collections import deque
 from datetime import datetime, timezone
 
-from . import coinbase_view, config, live
+from . import config, live
 
 SAMPLE_S = 20
 RETAIN_S = 7 * 86400
@@ -70,53 +71,28 @@ def _epoch(iso_or_day: str) -> int:
     return int(datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp())
 
 
-def daily_points(roi: dict, cb_history: dict, cb_month_start: float | None) -> list[tuple[int, float]]:
-    """Whole-portfolio value per daily Yubit run (+ Coinbase that day), plus the month-start point."""
-    def cb_on(day: str) -> float:
-        """Coinbase as of a Yubit read that day. Each history entry is that day's LAST value, which
-        can come hours after the read, so past days use the prior day's close; the newest day is live."""
-        days = sorted(cb_history)
-        if not days:
-            return 0.0
-        if day == days[-1]:
-            return cb_history[day]
-        before = [d for d in days if d < day]
-        return cb_history[before[-1] if before else days[0]]
-
+def daily_points(roi: dict) -> list[tuple[int, float]]:
+    """Yubit equity per daily run, plus the month-start point."""
     points = []
     if roi.get("month") and roi.get("month_start") is not None:
-        start = roi["month_start"] + (cb_month_start or 0)
-        points.append((_epoch(f"{roi['month']}-01"), round(start, 2)))
+        points.append((_epoch(f"{roi['month']}-01"), round(roi["month_start"], 2)))
     for p in roi.get("equity_series") or []:
-        day = (p.get("date") or p["t"])[:10]
-        points.append((_epoch(p["t"]), round(p["equity"] + (cb_on(day) if cb_month_start is not None else 0), 2)))
+        points.append((_epoch(p["t"]), round(p["equity"], 2)))
     return sorted(points)
 
 
 # ---------- sampling ----------
 
-_last_cb: dict = {"total": None}
-
-
 def sample_once(snapshot_file=None) -> dict | None:
-    """One reading of Yubit (live-marked) + Coinbase. None if the Yubit snapshot isn't usable yet."""
+    """One live-marked reading of Yubit equity. None if the Yubit snapshot isn't usable yet."""
     roi = json.loads((snapshot_file or config.SNAPSHOT_FILE).read_text()).get("roi") or {}
     if roi.get("balance") is None:
         return None
-    yubit = live.mark(roi)["equity_usd"]
-    cb = None
-    if config.COINBASE_KEY_FILE.exists():
-        try:
-            cb = coinbase_view.summary()["total"]
-            _last_cb["total"] = cb
-        except Exception:  # noqa: BLE001 - keep sampling Yubit even if Coinbase hiccups
-            cb = _last_cb["total"]  # a failed read must not drop Coinbase to $0 for a sample
     now = int(time.time())
-    equity = round(yubit + (cb or 0), 2)
+    equity = round(live.mark(roi)["equity_usd"], 2)
     with _lock:
         _samples.append((now, equity))
-    return {"t": datetime.fromtimestamp(now, timezone.utc).isoformat(), "yubit": round(yubit, 2),
-            "coinbase": cb, "equity": equity}
+    return {"t": datetime.fromtimestamp(now, timezone.utc).isoformat(), "equity": equity}
 
 
 def samples() -> list[tuple[int, float]]:
@@ -184,17 +160,32 @@ def _backfill() -> dict | None:
         return None
 
 
+def capital_flows() -> list[tuple[int, float]]:
+    """(epoch_s, amount) of money added to Yubit, from goals.json roi.transfers. Withdrawals are not
+    added back (Taran's call, 2026-11-04)."""
+    try:
+        transfers = json.loads((config.ROOT / "goals.json").read_text())["roi"].get("transfers") or []
+    except (OSError, json.JSONDecodeError, KeyError):
+        return []
+    flows = []
+    for t in transfers:
+        if t.get("to") == "yubit":
+            flows.append((_epoch(t.get("at") or t["date"]), float(t["amount"])))
+    return sorted(flows)
+
+
+def net_of_flows(points, flows) -> list[tuple[int, float]]:
+    """Each point minus the money added by then, so a deposit doesn't move the line."""
+    return [(t, round(v - sum(a for at, a in flows if at <= t), 2)) for t, v in points]
+
+
 def candles(tf: str, limit: int = DEFAULT_LIMIT) -> list[dict]:
     snap = json.loads(config.SNAPSHOT_FILE.read_text())
     roi = snap.get("roi") or {}
-    try:
-        cb_history = json.loads(coinbase_view.HISTORY_FILE.read_text())
-    except (OSError, json.JSONDecodeError):
-        cb_history = {}
-    cb_start = coinbase_view.month_start(cb_history, roi.get("month") or "", coinbase_view._overrides())
     read_times = [_epoch(p.get("arrived") or p["t"]) for p in roi.get("equity_series") or []]
-    series, daily = merge_backfill(samples(), daily_points(roi, cb_history, cb_start), _backfill(), read_times)
-    return build_candles(series, tf, daily, limit)
+    series, daily = merge_backfill(samples(), daily_points(roi), _backfill(), read_times)
+    flows = capital_flows()
+    return build_candles(net_of_flows(series, flows), tf, net_of_flows(daily, flows), limit)
 
 
 def _load() -> None:

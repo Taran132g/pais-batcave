@@ -18,6 +18,11 @@ AGENTIC_OS_DIR = Path.home() / "agentic_os"
 # Yubit TradFi stock CFDs: 1 lot = 100 shares. Checked against the 2026-09-28
 # read: PYPL 0.06 lots, entry 53.21, profit +10.56 → mark ≈ 54.97 (PYPL ~$55).
 CFD_CONTRACT_SIZE = 100
+# Per-symbol CFD contract sizes (Yubit deal history "contract_size"): SP500 1 lot, 7508.07 → 7692.50
+# read +184.43 (2026-11-04); the oil CFD is 1,000 barrels per lot.
+CFD_CONTRACT_SIZES = {"SP500": 1, "USOUSD.s": 1000}
+# Yubit perp bases whose plain Yahoo ticker is a different asset (CL = Colgate, not WTI).
+PRICE_ALIASES = {("CL", "commodity"): "CL=F"}
 USDT_SUFFIX = "USDT"
 
 
@@ -34,14 +39,20 @@ def price_keys(position: dict) -> list[tuple[str, str]]:
     base = _base_symbol(position["symbol"])
     tagged = position.get("asset_class")
     if tagged:
-        return [(base, tagged)]
+        return [(PRICE_ALIASES.get((base, tagged), base), tagged)]
     if position.get("account") == "cfd":
         return [(base, "stock")]
     return [(base, "crypto"), (base, "stock")]
 
 
+def contract_size(position: dict) -> float:
+    if position.get("account") != "cfd":
+        return 1.0
+    return CFD_CONTRACT_SIZES.get(position["symbol"], CFD_CONTRACT_SIZE)
+
+
 def _multiplier(position: dict) -> float:
-    return CFD_CONTRACT_SIZE if position.get("account") == "cfd" else 1.0
+    return contract_size(position)
 
 
 def upnl_at(position: dict, price: float) -> float:
