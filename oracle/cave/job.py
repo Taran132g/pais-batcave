@@ -44,5 +44,7 @@ def build(gmail: dict, goals: dict, today: date | None = None) -> dict:
         "applied_this_week": first_contact.get(this_week, 0),
         "weekly": [{"week": w.isoformat(), "applied": first_contact.get(w, 0)} for w in weeks],
         "companies": companies[:60],
+        # every company past "applied" (not capped), for the In the running card
+        "pipeline": [r for r in companies if r["reached"] != "submitted" or r["stage"] == "offer"],
         "recent": events[:RECENT_EVENTS],
     }

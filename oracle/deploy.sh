@@ -11,7 +11,7 @@ cp ../publisher/gmail_jobs.py ../publisher/job.py cave/               # Job tab 
 cp ../goals.json .
 "${SSH[@]}" $HOST 'mkdir -p ~/pais-cave/data ~/pais-cave/cave ~/pais-cave/assets && chmod 700 ~/pais-cave/data'
 scp -i ~/.ssh/oracle_pais.key -q assets/* $HOST:pais-cave/assets/
-scp -i ~/.ssh/oracle_pais.key -q cave/*.py pais-cave*.service pais-cave*.timer $HOST:pais-cave/cave/
+scp -i ~/.ssh/oracle_pais.key -q cave/*.py cave/strength_standards.json pais-cave*.service pais-cave*.timer $HOST:pais-cave/cave/
 scp -i ~/.ssh/oracle_pais.key -q goals.json $HOST:pais-cave/goals.json
 # Job scout + AI Brief run on Oracle (pais-cave-scout / -ainews timers) so a sleeping Mac can't skip them
 cp ~/agentic_os/tools/url_verify.py ../scout/url_verify.py

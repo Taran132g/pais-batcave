@@ -35,7 +35,7 @@ def _clock(hhmm: str) -> str:
 
 
 def equity_change(samples: list, day: date) -> tuple[float, float] | None:
-    """(start, end) whole-portfolio equity across `day` in ET, from the 20 s samples."""
+    """(start, end) Yubit equity across `day` in ET, from the 20 s samples."""
     start = datetime.combine(day, dtime(), TZ).timestamp()
     end = start + 86400
     before = [v for t, v in samples if t < start]

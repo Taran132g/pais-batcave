@@ -11,7 +11,7 @@ from pydantic import BaseModel
 
 from datetime import date, datetime
 
-from . import coinbase_view, config, daily_goal, intraday, live
+from . import athletic, config, daily_goal, in_play, intraday, lifts, live, signals
 from .canvas import TZ
 from .auth import COOKIE, Authenticator, _read_env_value
 
@@ -90,6 +90,7 @@ def snapshot(request: Request):
     if job_file.exists():  # Job tab is computed on Oracle from Gmail, independent of the Mac
         try:
             data["job"] = json.loads(job_file.read_text())
+            data["job"]["in_play"] = in_play.build(data["job"].get("pipeline", []))
         except json.JSONDecodeError:
             pass
     academics = config.ROOT / "data/academics.json"
@@ -111,6 +112,8 @@ def snapshot(request: Request):
         except json.JSONDecodeError:
             pass
     data["daily"] = daily_goal.for_day(datetime.now(TZ).date())
+    data["lifts"] = lifts.current()   # strength log is written from the Gym tab, so it lives on Oracle
+    data["athletic"] = athletic.build(data.get("gym"), data["lifts"])
     return {**data, "age_s": age, "stale": age > config.STALE_AFTER_S}
 
 
@@ -123,6 +126,113 @@ def daily_mark(body: MarkBody, request: Request):
         return daily_goal.set_mark(body.date, body.url, body.done)
     except KeyError:
         raise HTTPException(status_code=404, detail="That job isn't on that day's list.") from None
+
+
+def _with_athletic(summary: dict) -> dict:
+    """Lift writes return the new athleticism score too, so the Gym tab can redraw both without a reload."""
+    try:
+        gym = json.loads(config.SNAPSHOT_FILE.read_text()).get("gym")
+    except (OSError, json.JSONDecodeError):
+        gym = None
+    return {**summary, "athletic": athletic.build(gym, summary)}
+
+
+def _require_session(request: Request) -> None:
+    if not auth.valid(request.cookies.get(COOKIE)):
+        raise HTTPException(status_code=401, detail="Identify yourself.")
+
+
+@app.post("/lifts/sets")
+def add_lift_set(body: dict, request: Request):
+    _require_session(request)
+    try:
+        return _with_athletic(lifts.add_set(body, time.time()))
+    except lifts.LiftError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from None
+
+
+@app.delete("/lifts/sets/{set_id}")
+def delete_lift_set(set_id: str, request: Request):
+    _require_session(request)
+    try:
+        return _with_athletic(lifts.delete_set(set_id))
+    except KeyError:
+        raise HTTPException(status_code=404, detail="That set is already gone.") from None
+
+
+@app.post("/lifts/profile")
+def lift_profile(body: dict, request: Request):
+    _require_session(request)
+    try:
+        return _with_athletic(lifts.set_profile(body))
+    except lifts.LiftError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from None
+
+
+@app.post("/job/in-play")
+def mark_in_play(body: dict, request: Request):
+    """Taran's read on an application that got past "applied" (did the round, waiting, closed...)."""
+    _require_session(request)
+    try:
+        in_play.set_mark(body, datetime.now(TZ))
+    except in_play.InPlayError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from None
+    return {"in_play": _in_play_now()}
+
+
+@app.post("/job/in-play/add")
+def add_in_play(body: dict, request: Request):
+    """A company Gmail didn't catch (recruiter call, on-campus interview...)."""
+    _require_session(request)
+    try:
+        in_play.add_manual(body, datetime.now(TZ))
+    except in_play.InPlayError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from None
+    return {"in_play": _in_play_now()}
+
+
+def _in_play_now() -> list[dict]:
+    try:
+        pipeline = json.loads((config.ROOT / "data/job.json").read_text()).get("pipeline", [])
+    except (OSError, json.JSONDecodeError):
+        pipeline = []
+    return in_play.build(pipeline)
+
+
+@app.get("/signals")
+def list_signals(request: Request):
+    _require_session(request)
+    return signals.listing()
+
+
+@app.post("/signals/{signal_id}/take")
+def take_signal(signal_id: str, body: dict, request: Request):
+    """Log a trader signal as a trade Taran took (entry/stop/size/note optional, default to the call)."""
+    _require_session(request)
+    try:
+        return signals.take(signal_id, body)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="That signal isn't on file.") from None
+    except signals.SignalError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from None
+
+
+@app.post("/signals/{signal_id}/debate")
+def request_debate(signal_id: str, request: Request):
+    _require_session(request)
+    try:
+        return signals.request_debate(signal_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="That signal isn't on file.") from None
+
+
+@app.post("/signals/{signal_id}/dismiss")
+def dismiss_signal(signal_id: str, request: Request):
+    _require_session(request)
+    try:
+        return signals.dismiss(signal_id)
+    except KeyError:
+        raise HTTPException(status_code=404, detail="That signal isn't on file.") from None
 
 
 BACKGROUNDS = {"bunker": config.ROOT / "assets/bunker.webp"}
@@ -139,20 +249,6 @@ def background(name: str, request: Request):
     return FileResponse(path, media_type="image/webp", headers={"Cache-Control": "private, max-age=86400"})
 
 
-@app.get("/coinbase")
-def coinbase(request: Request):
-    if not auth.valid(request.cookies.get(COOKIE)):
-        raise HTTPException(status_code=401, detail="Identify yourself.")
-    if not config.COINBASE_KEY_FILE.exists():
-        raise HTTPException(status_code=503, detail="Coinbase key not installed.")
-    try:
-        return coinbase_view.summary()
-    except PermissionError as exc:
-        raise HTTPException(status_code=403, detail=str(exc)) from exc
-    except Exception as exc:  # noqa: BLE001 - upstream API errors shown on the tab
-        raise HTTPException(status_code=502, detail=f"Coinbase: {type(exc).__name__}") from exc
-
-
 @app.on_event("startup")
 def _start_sampler():
     intraday.start()
@@ -160,7 +256,7 @@ def _start_sampler():
 
 @app.get("/candles")
 def equity_candles(request: Request, tf: str = "15m"):
-    """Whole-portfolio equity candles (1m, 5m, 15m, 1h, 4h, 1d) for the Trading chart."""
+    """Yubit equity candles (1m, 5m, 15m, 1h, 4h, 1d) for the Trading chart."""
     if not auth.valid(request.cookies.get(COOKIE)):
         raise HTTPException(status_code=401, detail="Identify yourself.")
     try:

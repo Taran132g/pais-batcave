@@ -104,12 +104,52 @@ def test_grades_section_reads_browser_sync_file(tmp_path, monkeypatch):
     assert out["status"] == "ok" and out["grades"][0]["course"] == "CMPSC 448"
 
 
-def test_withdrawals_out_of_the_portfolio_are_tracked_per_account_and_overall():
-    snaps = [{"as_of": "2026-10-12T12:00:00Z", "equity_usd": 1400.0, "wallet_balance": 1400.0,
+def test_religion_section_reads_hand_kept_guide(tmp_path, monkeypatch):
+    from publisher import publish
+    f = tmp_path / "religion.json"
+    monkeypatch.setattr(publish, "RELIGION_FILE", f)
+    assert publish._religion() == {"status": "none"}
+    f.write_text('{"updated": "2026-12-10", "steps": [{"id": "setup", "title": "Get set up"}]}')
+    out = publish._religion()
+    assert out["status"] == "ok" and out["steps"][0]["id"] == "setup"
+
+
+def test_career_section_reads_hand_kept_plan(tmp_path, monkeypatch):
+    from publisher import publish
+    f = tmp_path / "career.json"
+    monkeypatch.setattr(publish, "CAREER_FILE", f)
+    assert publish._career() == {"status": "none"}
+    f.write_text('{"updated": "2026-12-15", "phases": [{"id": "q1", "start": "2027-01-01"}], "ml": {"ideas": [{"id": "flaky"}]}}')
+    out = publish._career()
+    assert out["status"] == "ok" and out["phases"][0]["id"] == "q1" and out["ml"]["ideas"][0]["id"] == "flaky"
+
+
+def test_money_moved_into_yubit_counts_against_its_return():
+    snaps = [{"as_of": "2026-10-31T12:00:00Z", "equity_usd": 1400.0, "wallet_balance": 1400.0,
               "month_start_balance": 1000.0}]
     transfers = [{"date": "2026-10-08", "from": "yubit", "to": "coinbase", "amount": 300},
+                 {"date": "2026-10-30", "from": "coinbase", "to": "yubit", "amount": 900.99}]
+    out = roi.build(snaps, "", 20, today=date(2026, 10, 31), transfers=transfers)
+    assert out["transfers_out"] == 300 - 900.99      # net money into Yubit this month
+    assert "external_out" not in out and "coinbase_transfers_out" not in out
+
+
+def test_past_months_end_at_rebuilt_month_end_not_last_read():
+    # Oct 2026: last read was Oct 22 ($1,533) but equity at Oct 31 midnight ET was ~$1,078.
+    snaps = [{"as_of": "2026-10-22T20:30:00Z", "equity_usd": 1532.51, "month_start_balance": 1057.44},
+             {"as_of": "2026-11-04T21:34:00Z", "equity_usd": 2137.93, "month_start_balance": 1970.48}]
+    points = [[1761926400, 1500.0],   # 2025, ignored by month
+              [1793505600 - 60, 1078.44],  # 2026-11-01 03:59 UTC = Oct 31 11:59 PM ET
+              [1793505600 + 60, 1100.0]]   # just after midnight ET: November
+    out = roi.build(snaps, "", 20, today=date(2026, 11, 4), equity_points=points)
+    oct_row = next(m for m in out["history"] if m["month"] == "2026-10")
+    assert oct_row["end"] == 1078.44 and oct_row["end_source"] == "month end (rebuilt)"
+    nov_row = next(m for m in out["history"] if m["month"] == "2026-11")
+    assert nov_row["end"] == 2137.93 and nov_row["start"] == 1970.48
+
+
+def test_capital_flows_count_only_money_added_to_yubit():
+    transfers = [{"date": "2026-10-30", "at": "2026-10-30T13:04:09Z", "from": "coinbase", "to": "yubit", "amount": 900.99},
+                 {"date": "2026-10-08", "at": "2026-10-08T20:39:19Z", "from": "yubit", "to": "coinbase", "amount": 300},
                  {"date": "2026-10-17", "from": "coinbase", "to": "external", "amount": 250}]
-    out = roi.build(snaps, "", 20, today=date(2026, 10, 20), transfers=transfers)
-    assert out["transfers_out"] == 300               # Yubit: sent 300 to Coinbase
-    assert out["coinbase_transfers_out"] == -50      # Coinbase: got 300, sent 250 away
-    assert out["external_out"] == 250                # left the portfolio: the combined return adds it back
+    assert roi.capital_flows(transfers) == [{"at": "2026-10-30T13:04:09Z", "amount": 900.99}]

@@ -18,7 +18,7 @@ from server import config
 from server.sources import desktop_runs, fitbit, yubit
 from server.sources.common import safe_read
 
-from . import fund, gym, outlook, roi, yubit_brief
+from . import council, fund, gym, outlook, paper_fund, roi
 
 GOALS_FILE = config.ROOT / "goals.json"
 OUT_FILE = config.ROOT / "snapshot.json"
@@ -51,7 +51,17 @@ def _roi(goals):
     daily = desktop_runs.runs("daily-trading-assistant-open-positions", 5)
     latest_report = next((r["report"] for r in daily if r["status"] == "done"), "")
     return roi.build(yubit.snapshots(), latest_report, goals["roi"]["monthly_target_pct"],
-                     transfers=goals["roi"].get("transfers"))
+                     transfers=goals["roi"].get("transfers"), equity_points=_equity_points())
+
+
+EQUITY_BACKFILL_FILE = config.ROOT / "data/equity_backfill.json"   # rebuilt Yubit equity curve (private)
+
+
+def _equity_points() -> list:
+    try:
+        return json.loads(EQUITY_BACKFILL_FILE.read_text()).get("points") or []
+    except (OSError, json.JSONDecodeError):
+        return []
 
 
 AI_NEWS_DIR = config.ROOT / "data/ai_news"   # written by scout/ai_news.py each morning
@@ -76,6 +86,27 @@ def _grades() -> dict:
     return {"status": "ok", **json.loads(GRADES_FILE.read_text())} if GRADES_FILE.exists() else {"status": "none"}
 
 
+FINALS_FILE = config.ROOT / "data/finals.json"   # finals schedule + prep plan from a Canvas sync (private)
+
+
+def _finals() -> dict:
+    return {"status": "ok", **json.loads(FINALS_FILE.read_text())} if FINALS_FILE.exists() else {"status": "none"}
+
+
+RELIGION_FILE = config.ROOT / "data/religion.json"   # hand-kept Sikhi + philosophy learning path (private)
+
+
+def _religion() -> dict:
+    return {"status": "ok", **json.loads(RELIGION_FILE.read_text())} if RELIGION_FILE.exists() else {"status": "none"}
+
+
+CAREER_FILE = config.ROOT / "data/career.json"   # hand-kept 2027 career plan + ML project ideas (private)
+
+
+def _career() -> dict:
+    return {"status": "ok", **json.loads(CAREER_FILE.read_text())} if CAREER_FILE.exists() else {"status": "none"}
+
+
 EXIT_PLANS_FILE = config.ROOT / "data/exit_plans.json"   # exit options per open position (private)
 
 
@@ -94,12 +125,16 @@ def build_snapshot() -> dict:
         # "job" is computed on Oracle from Gmail (cave/job_runner.py), so the Mac doesn't scan Gmail.
         "gym": _section("gym", lambda: gym.build(fitbit.rows(), _workouts(), goals["gym"])),
         "outlook": _section("outlook", outlook.build, OUTLOOK_DIR),
-        "yubit_brief": _section("yubit_brief", yubit_brief.build),   # 9am email's trading overview
         "ai_news": _section("ai_news", _ai_news),
         "degree": _section("degree", _degree),
         "grades": _section("grades", _grades),   # PSU blocks API tokens, so grades come from a browser sync
+        "finals": _section("finals", _finals),   # ACADEMICS Finals section, hides itself after the term ends
+        "religion": _section("religion", _religion),   # RELIGION & PHILOSOPHY tab: step-by-step guide
+        "career": _section("career", _career),   # CAREER tab: 2027 plan, deadlines, ML project ideas
         "exit_plans": _section("exit_plans", _exit_plans),
         "fund": _section("fund", fund.build, TRADE_NOTES_FILE),   # trade.getpais.company Fund tab
+        "council": _section("council", council.build),   # trade.getpais.company Council tab (Telegram traders)
+        "paper_fund": _section("paper_fund", paper_fund.build),   # trade.getpais.company Fund tab (~/trading-council)
     }
 
 

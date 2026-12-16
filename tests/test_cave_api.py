@@ -92,3 +92,16 @@ def test_snapshot_does_not_compute_the_slow_live_portfolio(client, monkeypatch):
     client.cookies.set("pais_session", ok.cookies.get("pais_session"))
     res = client.get("/snapshot")
     assert res.status_code == 200 and "portfolio" not in res.json()
+
+
+def test_in_play_mark_requires_login_and_valid_status(client, monkeypatch, tmp_path):
+    from cave import in_play
+    monkeypatch.setattr(in_play, "STATE_FILE", tmp_path / "in_play.json")
+    body = {"key": "Gallo", "status": "waiting", "note": "CoderPad done"}
+    assert client.post("/job/in-play", json=body).status_code == 401
+    ok = client.post("/login", json={"code": pyotp.TOTP(SECRET).now()})
+    client.cookies.set("pais_session", ok.cookies.get("pais_session"))
+    assert client.post("/job/in-play", json={**body, "status": "maybe"}).status_code == 422
+    assert client.post("/job/in-play", json=body).status_code == 200
+    res = client.post("/job/in-play/add", json={"company": "Vanguard", "round": "Superday"}).json()
+    assert [r["company"] for r in res["in_play"]] == ["Vanguard"] and res["in_play"][0]["status"] == "waiting"
