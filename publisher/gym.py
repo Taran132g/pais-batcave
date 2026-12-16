@@ -1,10 +1,11 @@
 """Gym goal: workouts (detected from heart rate), active zone minutes, steps and sleep from Fitbit vs weekly targets."""
 from datetime import date, timedelta
 
-from publisher import health_insights
+from publisher import gym_months, health_insights
 from publisher.fitbit_sessions import MIN_WEAR_HOURS, steps_value, training_sessions
 
 WEEKS_SHOWN = 8
+DAYS_BROWSABLE = 400  # the Gym tab calendar can open any day back this far
 
 
 def _d(s: str) -> date | None:
@@ -55,6 +56,16 @@ def _steps_streak(rows, goal) -> int:
     return streak
 
 
+def _by_day(sessions, rows) -> dict:
+    """{date: [workouts]} for the browsable days, earliest first within a day."""
+    first = rows[0]["date"] if rows else ""
+    out: dict = {}
+    for w in sorted(sessions, key=lambda w: (w["date"], w.get("start", ""))):
+        if w["date"] >= first:
+            out.setdefault(w["date"], []).append(w)
+    return out
+
+
 def last_full_day(rows: list[dict], today: date) -> date:
     """Most recent day with real data. The export's final day is cut off when the export is made
     (little band time), so it's skipped; the meters then cover the 7 days ending here, not the calendar week."""
@@ -87,8 +98,10 @@ def build(rows: list[dict], workouts: list[dict], goals: dict, today: date | Non
         },
         "weeks": weeks,
         "steps_streak": _steps_streak(rows, goals.get("steps_per_day") or 10_000),
-        "daily": rows[-30:],
+        "daily": rows[-DAYS_BROWSABLE:],
+        "workouts_by_day": _by_day(sessions, rows[-DAYS_BROWSABLE:]),
         "workouts": sorted(sessions, key=lambda w: (w["date"], w.get("start", "")), reverse=True)[:15],
+        "months": gym_months.build(rows, sessions, goals, today),
         "coach": health_insights.build(rows, workouts, goals, today),
         "days_logged": len(rows),
     }
