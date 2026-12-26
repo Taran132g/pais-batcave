@@ -18,7 +18,7 @@ from server import config
 from server.sources import desktop_runs, fitbit, yubit
 from server.sources.common import safe_read
 
-from . import council, fund, gym, outlook, paper_fund, roi
+from . import council, fund, gym, ml_projects, outlook, paper_fund, roi
 
 GOALS_FILE = config.ROOT / "goals.json"
 OUT_FILE = config.ROOT / "snapshot.json"
@@ -107,6 +107,9 @@ def _career() -> dict:
     return {"status": "ok", **json.loads(CAREER_FILE.read_text())} if CAREER_FILE.exists() else {"status": "none"}
 
 
+ML_PROJECTS_FILE = config.ROOT / "data/ml_projects.json"   # which project folders to read progress.json from (private)
+
+
 EXIT_PLANS_FILE = config.ROOT / "data/exit_plans.json"   # exit options per open position (private)
 
 
@@ -131,6 +134,7 @@ def build_snapshot() -> dict:
         "finals": _section("finals", _finals),   # ACADEMICS Finals section, hides itself after the term ends
         "religion": _section("religion", _religion),   # RELIGION & PHILOSOPHY tab: step-by-step guide
         "career": _section("career", _career),   # CAREER tab: 2027 plan, deadlines, ML project ideas
+        "ml_projects": _section("ml_projects", ml_projects.build_from_config, ML_PROJECTS_FILE),   # CAREER tab: % per ML project
         "exit_plans": _section("exit_plans", _exit_plans),
         "fund": _section("fund", fund.build, TRADE_NOTES_FILE),   # trade.getpais.company Fund tab
         "council": _section("council", council.build),   # trade.getpais.company Council tab (Telegram traders)
